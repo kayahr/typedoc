@@ -1,4 +1,5 @@
 import { readFile, writeFile } from "node:fs/promises";
+import { basename } from "node:path";
 import esbuild from "esbuild";
 import esbuildPluginLicense from "esbuild-plugin-license";
 import esbuildCopyStaticFiles from "esbuild-copy-static-files";
@@ -52,9 +53,6 @@ function template(dependencies) {
 await esbuild.build({
     entryPoints: [ "node_modules/typedoc/dist/index.js" ],
     outfile: "lib/index.js",
-    external: [
-        "typescript"
-    ],
     ...shared,
     plugins: [
         esbuildPluginLicense({
@@ -71,9 +69,16 @@ await esbuild.build({
             recursive: true,
         }),
         esbuildCopyStaticFiles({
-            src: "node_modules/typedoc/dist/lib/internationalization/locales/",
-            dest: "lib/locales",
+            src: "node_modules/typedoc/dist/browser-locales/",
+            dest: "lib/browser-locales",
             filter: filename => !filename.endsWith(".cts"),
+            recursive: true,
+        }),
+        esbuildCopyStaticFiles({
+            src: "node_modules/typescript/lib",
+            dest: "lib",
+            filter: filename => basename(filename) === "lib"
+                || /^lib(?:\..*)?\.d\.ts$/.test(basename(filename)),
             recursive: true,
         }),
         esbuildCopyStaticFiles({
@@ -85,10 +90,12 @@ await esbuild.build({
 
 // Bundle typedoc cli tool
 await esbuild.build({
-    entryPoints: [ "node_modules/typedoc/dist/lib/cli.js" ],
+    entryPoints: [ "node_modules/typedoc/dist/cli.js" ],
     outfile: "lib/bin/cli.js",
+    alias: {
+        "typedoc": "../index.js"
+    },
     external: [
-        "typescript",
         "../index.js"
     ],
     ...shared
@@ -152,16 +159,23 @@ await esbuild.build({
     ]
 });
 
-async function replace(file, search, replace) {
-    await writeFile(file, (await readFile(file, "utf-8")).replaceAll(search, replace), { encoding: "utf-8" });
+async function replace(file, search, replacement) {
+    const contents = await readFile(file, "utf-8");
+    if (!contents.includes(search)) {
+        throw new Error(`Unable to find ${JSON.stringify(search)} in ${file}`);
+    }
+    await writeFile(file, contents.replaceAll(search, replacement), { encoding: "utf-8" });
 }
 
 // Extract required data from package.json into typedoc.json
 const packageJSON = JSON.parse(await readFile("node_modules/typedoc/package.json", "utf8"));
-await writeFile("lib/typedoc.json", JSON.stringify({ peerDependencies: packageJSON.peerDependencies }));
+await writeFile("lib/typedoc.json", JSON.stringify({
+    version: packageJSON.version,
+    peerDependencies: packageJSON.peerDependencies
+}));
 
 // Fix paths in bundles
-await replace("lib/index.js", "../../../package.json", "../typedoc.json");
-await replace("lib/index.js", "../../../../../static", "../static");
+await replace("lib/index.js", "typedoc/package.json", "./typedoc.json");
+await replace("lib/index.js", '.resolve("typescript")', '.resolve("./typedoc.json")');
 await replace("lib/plugins/github-theme/index.js", "../src/assets/", "./assets/");
 await replace("lib/plugins/mdn-links/index.js", "data/web-api.json", "mdn-links/data/web-api.json");
